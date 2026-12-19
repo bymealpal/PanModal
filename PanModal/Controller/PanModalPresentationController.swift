@@ -72,6 +72,12 @@ open class PanModalPresentationController: UIPresentationController {
      */
     private var scrollObserver: NSKeyValueObservation?
 
+    /**
+     Guards against re-entrant content offset observation (e.g. `haltScrolling` setting the offset
+     from inside the observer, which triggers layout and further KVO notifications)
+     */
+    private var isHandlingScrollViewChange = false
+
     // store the y positions so we don't have to keep re-calculating
 
     /**
@@ -224,6 +230,8 @@ open class PanModalPresentationController: UIPresentationController {
     override public func dismissalTransitionDidEnd(_ completed: Bool) {
         if !completed { return }
         
+        scrollObserver?.invalidate()
+        scrollObserver = nil
         presentable?.panModalDidDismiss()
     }
 
@@ -725,10 +733,16 @@ private extension PanModalPresentationController {
             /**
              Incase we have a situation where we have two containerViews in the same presentation
              */
-            guard self?.containerView != nil
+            guard let self = self,
+                  self.containerView != nil,
+                  !self.isHandlingScrollViewChange,
+                  scrollView.window != nil,
+                  scrollView === self.presentable?.panScrollable
                 else { return }
 
-            self?.didPanOnScrollView(scrollView, change: change)
+            self.isHandlingScrollViewChange = true
+            defer { self.isHandlingScrollViewChange = false }
+            self.didPanOnScrollView(scrollView, change: change)
         }
     }
 
@@ -787,7 +801,10 @@ private extension PanModalPresentationController {
      Halts the scroll of a given scroll view & anchors it at the `scrollViewYOffset`
      */
     func haltScrolling(_ scrollView: UIScrollView) {
-        scrollView.setContentOffset(CGPoint(x: 0, y: scrollViewYOffset), animated: false)
+        let target = CGPoint(x: 0, y: scrollViewYOffset)
+        if scrollView.contentOffset != target {
+            scrollView.setContentOffset(target, animated: false)
+        }
         scrollView.showsVerticalScrollIndicator = false
     }
 
@@ -877,11 +894,6 @@ private extension PanModalPresentationController {
             view.layer.cornerRadius = radius
             view.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
             view.layer.masksToBounds = true
-            
-            // iOS 16+ specific handling to ensure proper rendering
-            let subviews = view.subviews
-            view.subviews.forEach { $0.removeFromSuperview() }
-            subviews.forEach { view.addSubview($0) }
             
             DispatchQueue.main.async {
                 view.layer.cornerRadius = radius
